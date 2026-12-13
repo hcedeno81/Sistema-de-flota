@@ -1791,6 +1791,7 @@ function Digitador({ data, setData }) {
   const [selDias,setSelDias]= useState({});
   const enviandoRef = useRef(false); // evita doble registro por doble toque (común en móvil)
   const [verEstado, setVerEstado] = useState(null); // chofer cuyo estado se está consultando (solo lectura)
+  const [okMsg,  setOkMsg]  = useState("");          // confirmación tras "Guardar y registrar otro"
 
   const pagoDe     = (cid, f) => data.pagos.find(p => String(p.choferId) === String(cid) && p.fecha === f);
   const pendientes = (cid, hasta) => diasPendientes(data, cid, hasta);
@@ -1815,7 +1816,7 @@ function Digitador({ data, setData }) {
     setSelC(c);
     // La fecha del comprobante arranca en HOY; el digitador la cambia si el documento es de otro día.
     setComp({ numero:"", hora:"", banco:"", cuentaDestino:"", totalComp:"", fechaComp:hoy() });
-    setSelDias({}); setErr(""); enviandoRef.current = false; setModal(true);
+    setSelDias({}); setErr(""); setOkMsg(""); enviandoRef.current = false; setModal(true);
   };
 
   // Días del chofer seleccionado (memorizados): no se recalculan al escribir montos/comprobante.
@@ -1861,9 +1862,10 @@ function Digitador({ data, setData }) {
     }
   };
 
-  const guardar = () => {
+  // otro = true → "Guardar y registrar otro": graba y deja la ventana abierta para el mismo chofer.
+  const guardar = (otro = false) => {
     if (enviandoRef.current) return;   // ya se está registrando: ignora toques repetidos
-    setErr("");
+    setErr(""); setOkMsg("");
     if (!totalComp || totalComp <= 0)                                              { setErr("Ingresa el monto total del comprobante."); return; }
     if (vacio(comp, ["numero","hora","banco","cuentaDestino"]).length)             { setErr("Completa todos los campos del comprobante."); return; }
     if (!horaValida(comp.hora))                                                    { setErr("Ingresa una hora válida en formato HH:MM (ej. 14:30)."); return; }
@@ -1893,7 +1895,15 @@ function Digitador({ data, setData }) {
     });
 
     setData(d => ({ ...d, pagos: [...d.pagos, ...nuevos] }));
-    setModal(false);
+    if (otro) {
+      // Ventana abierta, comprobante en blanco. La lista de días se recalcula sola con los pagos nuevos.
+      setOkMsg(`✓ Comprobante ${comp.numero} registrado por $${totalAsig.toFixed(2)}. Ya puedes registrar el siguiente.`);
+      setComp({ numero:"", hora:"", banco:"", cuentaDestino:"", totalComp:"", fechaComp:hoy() });
+      setSelDias({});
+      enviandoRef.current = false;
+    } else {
+      setModal(false);
+    }
   };
 
   const ecMap = { pagado:"green", abono:"amber", no_pagado:"red", condonado:"purple" };
@@ -2095,8 +2105,13 @@ function Digitador({ data, setData }) {
             </div>
           )}
 
+          {okMsg && <Ok>{okMsg}</Ok>}
           <Err msg={err} />
-          <Acciones><Btn onClick={() => setModal(false)}>Cancelar</Btn><Btn v="primary" onClick={guardar}>Guardar registro</Btn></Acciones>
+          <Acciones>
+            <Btn onClick={() => setModal(false)}>{okMsg ? "Cerrar" : "Cancelar"}</Btn>
+            <Btn onClick={() => guardar(true)}>Guardar y registrar otro</Btn>
+            <Btn v="primary" onClick={() => guardar()}>Guardar registro</Btn>
+          </Acciones>
         </Modal>
       )}
       {verEstado && <VistaChoferModal data={data} choferId={verEstado.id} onClose={() => setVerEstado(null)} />}
