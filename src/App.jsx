@@ -1329,7 +1329,7 @@ function Reportes({ data, setData, onRestaurar }) {
   }));
 
   const mPagos = () => data.pagos.map(p => ({
-    Chofer:nombreChofer(p.choferId), "Fecha cuota":p.fecha, "Fecha comprobante":p.fechaComp, Hora:p.hora,
+    Chofer:nombreChofer(p.choferId), "Fecha cuota":p.fecha, "Fecha del comprobante":p.fechaComp, Hora:p.hora, "Fecha de registro":p.fechaRegistro||"",
     "Monto ($)":Number(p.monto), Estado:p.estado, Tipo:p.tipo, "Comprobante":p.comprobante,
     Banco:p.banco, "Cuenta destino":p.cuentaDestino, "Imputación":p.esImputacion?"Sí":"No",
     "Nota condonación":p.notaCondonacion||"",
@@ -1504,7 +1504,15 @@ function EditarPagos({ data, setData }) {
   const [modal,  setModal]  = useState(false);
   const [delPago, setDelPago] = useState(null);
   const [form,   setForm]   = useState({});
+  const [orig,   setOrig]   = useState(null);  // fila tal como estaba al abrir la edición (para ubicar su comprobante)
   const [err,    setErr]    = useState("");
+
+  // Un comprobante repartido en varios días se guarda como VARIAS filas de pago. Todas comparten
+  // chofer + N° comprobante + banco + fecha del comprobante + hora. Editar las fechas o eliminar
+  // actúa sobre el comprobante completo. Una fila sin N° de comprobante se trata sola.
+  const filasDelComp = (p) => (!p || !p.comprobante) ? (p ? [p] : []) : data.pagos.filter(x =>
+    String(x.choferId) === String(p.choferId) && x.comprobante === p.comprobante &&
+    x.banco === p.banco && x.fechaComp === p.fechaComp && x.hora === p.hora);
 
   const nombreChofer = id => data.choferes.find(c => c.id === Number(id))?.nombres || "—";
   const elMap = { pagado:"Pagado", abono:"Abono", no_pagado:"No pagado", condonado:"Condonado" };
@@ -1516,21 +1524,37 @@ function EditarPagos({ data, setData }) {
     .slice()
     .sort((a,b) => String(b.fecha||"").localeCompare(String(a.fecha||"")));
 
-  const abrir = (p) => { setForm({ ...p }); setErr(""); setModal(true); };
+  const abrir = (p) => { setForm({ ...p }); setOrig(p); setErr(""); setModal(true); };
 
   const guardar = () => {
     setErr("");
     if (!form.fecha) { setErr("La fecha de la cuota es requerida."); return; }
     if (!form.monto || Number(form.monto) <= 0) { setErr("El monto debe ser mayor a 0."); return; }
-    setData(d => ({ ...d, pagos: d.pagos.map(x => x.id === form.id ? { ...form, monto:Number(form.monto) } : x) }));
+    if (form.fechaComp && (!anioRazonable(form.fechaComp) || form.fechaComp > hoy())) { setErr("Revisa la fecha del comprobante: no puede ser posterior a hoy ni tener un año incorrecto."); return; }
+    const grupo = filasDelComp(orig);
+    const ids   = new Set(grupo.map(x => String(x.id)));
+    // No permitir que, al cambiar los datos, choque con OTRO comprobante ya registrado.
+    if (form.comprobante && data.pagos.some(x => !ids.has(String(x.id)) && x.comprobante === form.comprobante && x.banco === form.banco && x.fechaComp === form.fechaComp && x.hora === form.hora)) {
+      setErr("Ya existe otro comprobante con el mismo número, banco, fecha del comprobante y hora."); return;
+    }
+    // Datos del COMPROBANTE: se aplican a todas sus filas. La fecha de registro pasa a HOY (día de la edición).
+    const comun = { comprobante:form.comprobante, hora:form.hora, fechaComp:form.fechaComp, banco:form.banco, cuentaDestino:form.cuentaDestino, fechaRegistro:hoy() };
+    setData(d => ({ ...d, pagos: d.pagos.map(x =>
+      String(x.id) === String(form.id) ? { ...form, monto:Number(form.monto), ...comun }   // la fila editada: también fecha cuota, monto, estado, tipo
+      : ids.has(String(x.id))          ? { ...x, ...comun }                                // las demás filas del mismo comprobante
+      : x) }));
     setModal(false);
   };
 
+  // Eliminar borra el comprobante COMPLETO (todas sus filas), no solo la fila elegida.
   const eliminar = (p) => setDelPago(p);
   const confirmarEliminar = () => {
-    setData(d => ({ ...d, pagos: d.pagos.filter(x => x.id !== delPago.id) }));
+    const ids = new Set(filasDelComp(delPago).map(x => String(x.id)));
+    setData(d => ({ ...d, pagos: d.pagos.filter(x => !ids.has(String(x.id))) }));
     setDelPago(null);
   };
+  const grupoEdit = modal ? filasDelComp(orig) : [];
+  const grupoDel  = delPago ? filasDelComp(delPago) : [];
 
   const bancoOpts = [{v:"",l:"Seleccionar..."}, ...data.bancos.map(b => ({v:b.nombre, l:b.nombre}))];
   if (form.banco && !data.bancos.some(b => b.nombre === form.banco)) bancoOpts.push({ v:form.banco, l:`${form.banco} (actual)` });
@@ -1549,7 +1573,7 @@ function EditarPagos({ data, setData }) {
         ? <Vacío texto="Sin pagos registrados." />
         : <div style={{ overflowX:"auto", maxHeight:420, overflowY:"auto", background:W, border:`1px solid ${BR}`, borderRadius:8 }}>
             <table style={TBL}>
-              <thead><tr>{["Fecha cuota","Chofer","Monto","Estado","Registro","Comprobante","Banco","Acciones"].map(h => <th key={h} style={{ ...TH, position:"sticky", top:0 }}>{h}</th>)}</tr></thead>
+              <thead><tr>{["Fecha cuota","Chofer","Monto","Estado","Tipo de registro","Comprobante","Fecha del comprobante","Fecha de registro","Banco","Acciones"].map(h => <th key={h} style={{ ...TH, position:"sticky", top:0 }}>{h}</th>)}</tr></thead>
               <tbody>{pagos.map(p => (
                 <tr key={p.id}>
                   <td style={TD}>{p.fecha}</td>
@@ -1558,6 +1582,8 @@ function EditarPagos({ data, setData }) {
                   <td style={TD}><Tag color={ecMap[p.estado]||"gray"}>{elMap[p.estado]||p.estado}</Tag></td>
                   <td style={TD}><Tag color={p.esImputacion?"amber":"blue"}>{p.esImputacion?"Imputación":"Pago normal"}</Tag></td>
                   <td style={TD}>{p.comprobante}</td>
+                  <td style={TD}>{p.fechaComp || "—"}</td>
+                  <td style={TD}>{p.fechaRegistro || "—"}</td>
                   <td style={TD}>{p.banco}</td>
                   <td style={TD}>
                     <div style={{ display:"flex", gap:6 }}>
@@ -1573,6 +1599,9 @@ function EditarPagos({ data, setData }) {
       {modal && (
         <Modal title="Editar pago registrado">
           <RO label="Chofer" value={nombreChofer(form.choferId)} />
+          <RO label="Fecha de registro" value={form.fechaRegistro} />
+          <div style={{ fontSize:12, color:T2, margin:"-6px 0 10px" }}>Al guardar, la fecha de registro se actualizará a <b style={{ color:T }}>{hoy()}</b>.</div>
+          {grupoEdit.length > 1 && <Info>Este comprobante está aplicado en <b>{grupoEdit.length}</b> días. N° comprobante, hora, fecha del comprobante, banco y cuenta se cambian en <b>todas</b> sus filas; fecha cuota, monto, estado y tipo solo en esta.</Info>}
           <Inp label="Fecha de la cuota" req type="date" value={form.fecha||""} onChange={e => setForm(f => ({...f, fecha:e.target.value}))} />
           <Inp label="Monto ($)" req type="number" min="0.01" step="0.01" value={form.monto||""} onChange={e => setForm(f => ({...f, monto:e.target.value}))} />
           <Sel label="Estado" req value={form.estado||""} onChange={e => setForm(f => ({...f, estado:e.target.value}))} opts={[{v:"pagado",l:"Pagado"},{v:"abono",l:"Abono"},{v:"no_pagado",l:"No pagado"},{v:"condonado",l:"Condonado"}]} />
@@ -1590,7 +1619,15 @@ function EditarPagos({ data, setData }) {
       )}
       {delPago && (
         <Modal title="Eliminar registro de pago">
-          <Info>Vas a eliminar el pago de <b>{nombreChofer(delPago.choferId)}</b> del día <b>{delPago.fecha}</b> por <b>${delPago.monto}</b> ({delPago.esImputacion ? "imputación a futuro" : "pago normal"}). Esta acción no se puede deshacer.</Info>
+          {grupoDel.length > 1
+            ? <Info>Vas a eliminar el comprobante <b>{delPago.comprobante}</b> de <b>{nombreChofer(delPago.choferId)}</b> completo: <b>{grupoDel.length}</b> filas por <b>${round2(grupoDel.reduce((s,x)=>s+Number(x.monto||0),0)).toFixed(2)}</b>. Esta acción no se puede deshacer.</Info>
+            : <Info>Vas a eliminar el pago de <b>{nombreChofer(delPago.choferId)}</b> del día <b>{delPago.fecha}</b> por <b>${delPago.monto}</b> ({delPago.esImputacion ? "imputación a futuro" : "pago normal"}). Esta acción no se puede deshacer.</Info>}
+          <div style={{ fontSize:13, color:T, margin:"0 0 10px", lineHeight:1.8 }}>
+            Fecha del comprobante: <b>{delPago.fechaComp || "—"}</b> · Fecha de registro: <b>{delPago.fechaRegistro || "—"}</b>
+            {grupoDel.length > 1 && grupoDel.slice().sort((a,b)=>String(a.fecha).localeCompare(String(b.fecha))).map(x => (
+              <div key={x.id}>• Fecha cuota {x.fecha} — ${Number(x.monto||0).toFixed(2)} ({elMap[x.estado]||x.estado})</div>
+            ))}
+          </div>
           <Acciones><Btn onClick={() => setDelPago(null)}>Cancelar</Btn><Btn v="danger" onClick={confirmarEliminar}>Eliminar definitivamente</Btn></Acciones>
         </Modal>
       )}
@@ -1750,7 +1787,7 @@ function Digitador({ data, setData }) {
   const [selC,   setSelC]   = useState(null);
   const [err,    setErr]    = useState("");
   const [exp,    setExp]    = useState({});
-  const [comp,   setComp]   = useState({ numero:"", hora:"", banco:"", cuentaDestino:"", totalComp:"" });
+  const [comp,   setComp]   = useState({ numero:"", hora:"", banco:"", cuentaDestino:"", totalComp:"", fechaComp:hoy() });
   const [selDias,setSelDias]= useState({});
   const enviandoRef = useRef(false); // evita doble registro por doble toque (común en móvil)
   const [verEstado, setVerEstado] = useState(null); // chofer cuyo estado se está consultando (solo lectura)
@@ -1776,7 +1813,8 @@ function Digitador({ data, setData }) {
 
   const abrirModal = (c) => {
     setSelC(c);
-    setComp({ numero:"", hora:"", banco:"", cuentaDestino:"", totalComp:"" });
+    // La fecha del comprobante arranca en HOY; el digitador la cambia si el documento es de otro día.
+    setComp({ numero:"", hora:"", banco:"", cuentaDestino:"", totalComp:"", fechaComp:hoy() });
     setSelDias({}); setErr(""); enviandoRef.current = false; setModal(true);
   };
 
@@ -1829,19 +1867,23 @@ function Digitador({ data, setData }) {
     if (!totalComp || totalComp <= 0)                                              { setErr("Ingresa el monto total del comprobante."); return; }
     if (vacio(comp, ["numero","hora","banco","cuentaDestino"]).length)             { setErr("Completa todos los campos del comprobante."); return; }
     if (!horaValida(comp.hora))                                                    { setErr("Ingresa una hora válida en formato HH:MM (ej. 14:30)."); return; }
+    if (!comp.fechaComp)                                                           { setErr("Ingresa la fecha del comprobante."); return; }
+    if (!anioRazonable(comp.fechaComp))                                            { setErr("Revisa la fecha del comprobante: el año parece incorrecto."); return; }
+    if (comp.fechaComp > hoy())                                                    { setErr("La fecha del comprobante no puede ser posterior a hoy."); return; }
     if (diasSel.length === 0)                                                      { setErr("Selecciona al menos un día pendiente."); return; }
     if (diasSel.some(f => !selDias[f].monto || Number(selDias[f].monto) <= 0))     { setErr("Ingresa el monto para cada día seleccionado."); return; }
     if (saldo < 0)                                                                 { setErr(`El total asignado supera el comprobante en ${Math.abs(saldo).toFixed(2)}. Ajusta los montos.`); return; }
     if (saldo > 0 && hayAtras)                                                     { setErr(`Hay días atrasados sin seleccionar. Asigna el saldo (${saldo.toFixed(2)}) a los días pendientes.`); return; }
     if (saldo > 0 && !hayAtras && futuros.length > 0)                              { setErr(`Queda un saldo a favor de ${saldo.toFixed(2)}. Imputa el saldo a una o más fechas futuras con saldo pendiente.`); return; }
-    if (comprobanteDuplicado(data, comp.numero, comp.banco, fecha, comp.hora))     { setErr("Comprobante duplicado: mismo número, banco, fecha y hora ya registrados."); return; }
+    if (comprobanteDuplicado(data, comp.numero, comp.banco, comp.fechaComp, comp.hora))     { setErr("Comprobante duplicado: mismo número, banco, fecha y hora ya registrados."); return; }
 
     enviandoRef.current = true;        // a partir de aquí, un segundo toque no vuelve a registrar
     const nuevos = diasSel.map(f => {
       const reg = combinado.find(p => p.fecha===f);
       return {
         id: nuevoId(),
-        choferId: selC.id, fecha:f, fechaComp:fecha, hora:comp.hora,
+        choferId: selC.id, fecha:f, fechaComp:comp.fechaComp, hora:comp.hora,   // fecha y hora que figuran en el documento
+        fechaRegistro: hoy(),                                                  // día real en que el digitador lo registra (automático)
         monto: Number(selDias[f].monto), estado: selDias[f].estado,
         tipo: (reg?.tipos || []).join(" + "),
         deudaIds: reg?.deudaIds || [],   // etiqueta el pago con las deudas que cubre: evita el cruce de saldos entre deudas distintas del mismo día
@@ -1975,8 +2017,13 @@ function Digitador({ data, setData }) {
           {/* Comprobante */}
           <div style={{ ...card, background:BG, marginBottom:14 }}>
             <div style={{ fontSize:13, fontWeight:500, color:T, marginBottom:10 }}>Datos del comprobante</div>
-            <Inp label="Monto total del comprobante ($)" req type="number" min="0.01" step="0.01"
-              value={comp.totalComp} onChange={e => setComp(c => ({...c, totalComp:e.target.value}))} />
+            <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:"0 12px" }}>
+              <Inp label="Monto total del comprobante ($)" req type="number" min="0.01" step="0.01"
+                value={comp.totalComp} onChange={e => setComp(c => ({...c, totalComp:e.target.value}))} />
+              <Inp label="Fecha del comprobante" req type="date" max={hoy()}
+                value={comp.fechaComp} onChange={e => setComp(c => ({...c, fechaComp:e.target.value}))} />
+            </div>
+            <div style={{ fontSize:12, color:T2, margin:"-4px 0 10px" }}>Fecha de registro: <b style={{ color:T }}>{hoy()}</b> (automática, es el día en que registras este pago)</div>
             <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:"0 12px" }}>
               <Inp label="N° Comprobante" req inputMode="numeric" value={comp.numero} onChange={e => setComp(c => ({...c, numero:e.target.value}))} />
               <Inp label="Hora (HH:MM)" req inputMode="numeric" placeholder="14:30" maxLength={5} value={comp.hora} onChange={e => setComp(c => ({...c, hora:formatHora(e.target.value)}))} />
@@ -2101,7 +2148,7 @@ function VistaChofer({ data, choferId, ajeno = false }) {
     const compMap = {};
     real.filter(p => p.comprobante).forEach(p => {
       const key = `${p.comprobante}||${p.banco}||${p.fechaComp}||${p.hora}`;
-      if (!compMap[key]) compMap[key] = { comprobante:p.comprobante, banco:p.banco, fechaComp:p.fechaComp||"", hora:p.hora||"", cuenta:p.cuentaDestino||"", total:0, items:[] };
+      if (!compMap[key]) compMap[key] = { comprobante:p.comprobante, banco:p.banco, fechaComp:p.fechaComp||"", fechaRegistro:p.fechaRegistro||"", hora:p.hora||"", cuenta:p.cuentaDestino||"", total:0, items:[] };
       compMap[key].total += Number(p.monto||0);
       compMap[key].items.push(p);
     });
@@ -2114,13 +2161,13 @@ function VistaChofer({ data, choferId, ajeno = false }) {
   const { kpiPct, real, pendHoy, pend, vencidos, porVencer, comprobantes } = calc;
 
   const exportar = () => {
-    const realF = real.map(p => ({ Fecha:p.fecha, Hora:p.hora, Comprobante:p.comprobante, Banco:p.banco, "Monto ($)":Number(p.monto), Tipo:p.tipo, Estado:p.estado, Registro:p.esImputacion?"Imputación a futuro":"Pago normal" }));
+    const realF = real.map(p => ({ "Fecha cuota":p.fecha, "Fecha del comprobante":p.fechaComp||"", Hora:p.hora, "Fecha de registro":p.fechaRegistro||"", Comprobante:p.comprobante, Banco:p.banco, "Monto ($)":Number(p.monto), Tipo:p.tipo, Estado:p.estado, "Tipo de registro":p.esImputacion?"Imputación a futuro":"Pago normal" }));
     const pendF = pend.map(p => ({ Fecha:p.fecha, "Situación": p.fecha<=hoy()?"Vencida":"Por vencer", Tipos:p.tipos.join(" + "), "Abono parcial":p.abonado>0?"Sí":"No" }));
     const compF = [];
     comprobantes.forEach(c => c.items.slice().sort((a,b)=>String(a.fecha).localeCompare(String(b.fecha))).forEach(p => compF.push({
-      Comprobante:c.comprobante, Banco:c.banco, "Fecha comprobante":c.fechaComp, Hora:c.hora,
+      Comprobante:c.comprobante, Banco:c.banco, "Fecha del comprobante":c.fechaComp, Hora:c.hora, "Fecha de registro":c.fechaRegistro,
       "Total comprobante ($)":round2(c.total), "Día aplicado":p.fecha, "Monto aplicado ($)":Number(p.monto),
-      Tipo:p.tipo, Estado:p.estado, Registro:p.esImputacion?"Imputación a futuro":"Pago normal",
+      Tipo:p.tipo, Estado:p.estado, "Tipo de registro":p.esImputacion?"Imputación a futuro":"Pago normal",
     })));
     descargarLibro([
       { nombre:"Pagos realizados",        filas:realF },
@@ -2157,10 +2204,10 @@ function VistaChofer({ data, choferId, ajeno = false }) {
           ? <p style={{ color:T2, fontSize:14 }}>Sin pagos registrados.</p>
           : <div style={{ overflowX:"auto", maxHeight:480, overflowY:"auto", background:W, border:`1px solid ${BR}`, borderRadius:8 }}>
               <table style={TBL}>
-                <thead><tr>{["Fecha","Hora","Comprobante","Banco","Monto","Tipo","Estado"].map(h => <th key={h} style={{ ...TH, position:"sticky", top:0 }}>{h}</th>)}</tr></thead>
+                <thead><tr>{["Fecha cuota","Fecha del comprobante","Hora","Fecha de registro","Comprobante","Banco","Monto","Tipo","Estado"].map(h => <th key={h} style={{ ...TH, position:"sticky", top:0 }}>{h}</th>)}</tr></thead>
                 <tbody>{real.map(p => (
                   <tr key={p.id}>
-                    <td style={TD}>{p.fecha}</td><td style={TD}>{p.hora}</td><td style={TD}>{p.comprobante}</td>
+                    <td style={TD}>{p.fecha}</td><td style={TD}>{p.fechaComp || "—"}</td><td style={TD}>{p.hora}</td><td style={TD}>{p.fechaRegistro || "—"}</td><td style={TD}>{p.comprobante}</td>
                     <td style={TD}>{p.banco}</td><td style={TD}>${p.monto}</td>
                     <td style={TD}>{p.tipo}</td>
                     <td style={TD}><Tag color={p.estado==="pagado"?"green":p.estado==="abono"?"amber":"purple"}>{p.estado==="pagado"?"Pagado":p.estado==="abono"?"Abono":"Condonado"}</Tag></td>
@@ -2180,7 +2227,7 @@ function VistaChofer({ data, choferId, ajeno = false }) {
                   <div style={{ display:"flex", justifyContent:"space-between", flexWrap:"wrap", gap:8 }}>
                     <div>
                       <b style={{ color:T }}>Comprobante {c.comprobante}</b>
-                      <div style={{ fontSize:13, color:T2 }}>{c.banco}{c.fechaComp && ` · ${c.fechaComp}`}{c.hora && ` ${c.hora}`}</div>
+                      <div style={{ fontSize:13, color:T2 }}>{c.banco}{c.fechaComp && ` · Fecha del comprobante: ${c.fechaComp}`}{c.hora && ` ${c.hora}`}{` · Fecha de registro: ${c.fechaRegistro || "—"}`}</div>
                     </div>
                     <div style={{ textAlign:"right" }}>
                       <div style={{ fontSize:16, fontWeight:500, color:T }}>${round2(c.total).toFixed(2)}</div>
@@ -2189,7 +2236,7 @@ function VistaChofer({ data, choferId, ajeno = false }) {
                   </div>
                   <div style={{ marginTop:8, overflowX:"auto", border:`1px solid ${BR}`, borderRadius:8 }}>
                     <table style={TBL}>
-                      <thead><tr>{["Día aplicado","Monto","Tipo","Estado","Registro"].map(h => <th key={h} style={TH}>{h}</th>)}</tr></thead>
+                      <thead><tr>{["Día aplicado","Monto","Tipo","Estado","Tipo de registro"].map(h => <th key={h} style={TH}>{h}</th>)}</tr></thead>
                       <tbody>{c.items.slice().sort((a,b)=>String(a.fecha).localeCompare(String(b.fecha))).map(p => (
                         <tr key={p.id}>
                           <td style={TD}>{p.fecha}</td>
